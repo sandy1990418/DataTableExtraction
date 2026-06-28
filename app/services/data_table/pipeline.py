@@ -10,18 +10,21 @@ from app.models.data_table import (
     DataTableSchema,
     GroundedDataTable,
 )
+from app.services.data_table.draft_orchestrator import compose_draft_for_plan
 from app.services.data_table.evidence_store import build_evidence_store
 from app.services.data_table.exporters import compute_table_metrics
 from app.services.data_table.source_table_summary import summarize_source_tables
 from app.services.data_table.result_summary_agent import ResultSummaryPlan, run_result_summary_agent
+from app.services.data_table.table_curator import CuratedTableBrief, curate_table_request
+from app.services.data_table.table_fit_critic import (
+    apply_intent_review_to_plan,
+    run_table_fit_review,
+)
 from app.services.data_table.table_composer import (
-    build_draft_from_source_table,
     compose_concept_summary,
     compose_data_table,
-    compose_long_form_from_source_tables,
     compose_result_summary,
 )
-from app.services.data_table.concept_workflow import run_concept_workflow
 from app.services.data_table.table_planner import _FALLBACK_PLAN, plan_data_table
 from app.services.data_table.table_verifier import verify_draft_table
 from app.services.data_table.text_table_extractor import extract_tables_from_text_blocks, inject_extracted_tables
@@ -70,26 +73,45 @@ async def generate_data_table(
         "tables": [s.model_dump() for s in source_table_summaries],
     })
 
+    # Stage 2a: editorial curation — choose a table shape that fits the user's
+    # actual intent before the stricter grounded planner locks the schema.
+    curated_brief: CuratedTableBrief | None = None
+    if getattr(settings, "DATATABLE_CURATOR_ENABLED", True):
+        curated_brief = await curate_table_request(
+            hint, evidence_store, source_table_summaries, settings, debug_trace=debug_trace
+        )
+
     # Stage 2b: ResultSummaryAgent — paper-level understanding before planning.
     # Only run when the evidence looks like academic benchmark content (numeric source
     # tables); for explanatory content (transcripts, articles) its method/baseline
     # framing degrades the plan into a forced academic table.
     has_numeric_tables = any(s.numeric_column_count > 0 for s in source_table_summaries)
     result_summary_plan: ResultSummaryPlan | None = None
-    if has_numeric_tables:
+    curator_prefers_concepts = (
+        curated_brief is not None
+        and curated_brief.confidence >= 0.65
+        and curated_brief.recommended_purpose_type == "concept_summary"
+    )
+    if has_numeric_tables and not curator_prefers_concepts:
         result_summary_plan = await run_result_summary_agent(
             hint, evidence_store, source_table_summaries, settings, debug_trace=debug_trace
         )
     else:
+        reason = (
+            "curator selected concept_summary despite numeric tables"
+            if curator_prefers_concepts
+            else "no numeric source tables — content treated as explanatory (concept_summary path)"
+        )
         debug_trace.append({
             "stage": "result_summary_agent_skipped",
-            "reason": "no numeric source tables — content treated as explanatory (concept_summary path)",
+            "reason": reason,
         })
 
     # Stage 3: LLM table planner
     plan = await plan_data_table(
         hint, evidence_store, source_table_summaries, settings,
         result_summary_plan=result_summary_plan,
+        curated_brief=curated_brief,
         debug_trace=debug_trace,
     )
     debug_trace.append({
@@ -117,73 +139,65 @@ async def generate_data_table(
     if len(plan.columns) > max_columns:
         plan.columns = plan.columns[:max_columns]
 
-    # Stage 4: compose
-    # Priority routing by table_purpose_type:
-    #   result_summary      → LLM result-summary composer (one row per method/system)
-    #   raw_metric_extraction + long format → deterministic long-form source-table expansion
-    #   fallback plan (planner LLM failed)  → direct source-table reconstruction
-    #   anything else       → general LLM composer
+    # Stage 4: compose. Priority routing by table_purpose_type:
+    # result_summary → LLM result-summary composer; raw long form → deterministic
+    # expansion; fallback plan → direct source-table reconstruction.
     is_fallback_plan = plan.reason == _FALLBACK_PLAN.reason
-    draft = None
-
-    if plan.table_purpose_type == "concept_summary" and not is_fallback_plan:
-        draft = await run_concept_workflow(
-            hint, plan, evidence_store, settings, debug_trace=debug_trace
-        )
-        debug_trace.append({
-            "stage": "table_composition",
-            "method": "concept_workflow",
-            "table_purpose_type": plan.table_purpose_type,
-            "draft_row_count": len(draft.rows),
-            "draft_headers": draft.headers,
-        })
-
-    elif plan.table_purpose_type == "result_summary" and not is_fallback_plan:
-        draft = await compose_result_summary(
-            hint, plan, evidence_store, source_table_summaries, settings,
-            result_summary_plan=result_summary_plan,
-        )
-        debug_trace.append({
-            "stage": "table_composition",
-            "method": "llm_result_summary",
-            "table_purpose_type": plan.table_purpose_type,
-            "draft_row_count": len(draft.rows),
-            "draft_headers": draft.headers,
-        })
-
-    elif plan.table_purpose_type == "raw_metric_extraction" and plan.table_format == "long":
-        draft = compose_long_form_from_source_tables(plan, evidence_store, source_table_summaries)
-        if draft:
-            debug_trace.append({
-                "stage": "table_composition",
-                "method": "deterministic_long_form_source_table",
-                "table_purpose_type": plan.table_purpose_type,
-                "generated_rows": len(draft.rows),
-                "draft_headers": draft.headers,
-            })
-
-    if draft is None and is_fallback_plan:
-        draft = build_draft_from_source_table(evidence_store, hint)
-        if draft:
-            debug_trace.append({
-                "stage": "table_composition",
-                "method": "source_table_fallback",
-                "draft_row_count": len(draft.rows),
-                "draft_headers": draft.headers,
-            })
-
-    if draft is None:
-        draft = await compose_data_table(hint, plan, evidence_store, source_table_summaries, settings, result_summary_plan=result_summary_plan)
-        debug_trace.append({
-            "stage": "table_composition",
-            "method": "llm_composer",
-            "draft_row_count": len(draft.rows),
-            "draft_headers": draft.headers,
-        })
+    draft = await compose_draft_for_plan(
+        hint=hint,
+        plan=plan,
+        evidence_store=evidence_store,
+        source_table_summaries=source_table_summaries,
+        settings=settings,
+        result_summary_plan=result_summary_plan,
+        curated_brief=curated_brief,
+        debug_trace=debug_trace,
+    )
 
     # cap rows to max_rows
     if len(draft.rows) > max_rows:
         draft.rows = draft.rows[:max_rows]
+
+    # Stage 4b: intent-fit critique. If the first draft is shaped poorly for
+    # the user's actual request, revise schema/rows once before citation checks.
+    if (
+        curated_brief is not None
+        and not is_fallback_plan
+        and getattr(settings, "DATATABLE_FIT_REVIEW_ENABLED", True)
+    ):
+        review = await run_table_fit_review(
+            hint, plan, draft, evidence_store, source_table_summaries, settings,
+            curated_brief=curated_brief,
+            debug_trace=debug_trace,
+        )
+        if review is not None and not review.ok:
+            revised_plan, changed = apply_intent_review_to_plan(plan, review)
+            if changed:
+                repair_errors = review.repair_instructions or review.issues
+                revised_draft = await compose_draft_for_plan(
+                    hint=hint,
+                    plan=revised_plan,
+                    evidence_store=evidence_store,
+                    source_table_summaries=source_table_summaries,
+                    settings=settings,
+                    result_summary_plan=result_summary_plan,
+                    curated_brief=curated_brief,
+                    debug_trace=debug_trace,
+                    stage="intent_repair_composition",
+                    repair_errors=repair_errors,
+                )
+                if revised_draft.rows:
+                    plan = revised_plan
+                    draft = revised_draft
+                    if len(draft.rows) > max_rows:
+                        draft.rows = draft.rows[:max_rows]
+                    debug_trace.append({
+                        "stage": "intent_repair_applied",
+                        "issues": review.issues,
+                        "repair_instructions": repair_errors,
+                    })
+                else:
+                    warnings.append("Intent-fit repair produced no rows. Using original draft.")
 
     # Stage 5: deterministic verifier
     rows, schema, errors = verify_draft_table(draft, plan, evidence_store)
@@ -215,17 +229,20 @@ async def generate_data_table(
         if plan.table_purpose_type == "concept_summary":
             coverage_draft = await compose_concept_summary(
                 hint, plan, evidence_store, settings,
+                curated_brief=curated_brief,
                 repair_errors=coverage_errors,
             )
         elif plan.table_purpose_type == "result_summary":
             coverage_draft = await compose_result_summary(
                 hint, plan, evidence_store, source_table_summaries, settings,
                 result_summary_plan=result_summary_plan,
+                curated_brief=curated_brief,
                 repair_errors=coverage_errors,
             )
         else:
             coverage_draft = await compose_data_table(
                 hint, plan, evidence_store, source_table_summaries, settings,
+                curated_brief=curated_brief,
                 repair_errors=coverage_errors,
             )
         coverage_rows, coverage_schema, coverage_errors_out = verify_draft_table(coverage_draft, plan, evidence_store)
@@ -250,17 +267,20 @@ async def generate_data_table(
         if plan.table_purpose_type == "concept_summary" and not is_fallback_plan:
             repaired_draft = await compose_concept_summary(
                 hint, plan, evidence_store, settings,
+                curated_brief=curated_brief,
                 repair_errors=severe_errors,
             )
         elif plan.table_purpose_type == "result_summary" and not is_fallback_plan:
             repaired_draft = await compose_result_summary(
                 hint, plan, evidence_store, source_table_summaries, settings,
                 result_summary_plan=result_summary_plan,
+                curated_brief=curated_brief,
                 repair_errors=severe_errors,
             )
         else:
             repaired_draft = await compose_data_table(
                 hint, plan, evidence_store, source_table_summaries, settings,
+                curated_brief=curated_brief,
                 repair_errors=severe_errors,
             )
         repaired_rows, schema, repaired_errors = verify_draft_table(repaired_draft, plan, evidence_store)

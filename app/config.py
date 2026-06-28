@@ -21,6 +21,14 @@ class Settings:
         self.LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
         self.LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "1"))
         self.DOWNLOAD_TTL_SECONDS: int = int(os.getenv("DOWNLOAD_TTL_SECONDS", "600"))
+        self.DATATABLE_CURATOR_ENABLED: bool = (
+            os.getenv("DATATABLE_CURATOR_ENABLED", "true").lower()
+            not in {"0", "false", "no"}
+        )
+        self.DATATABLE_FIT_REVIEW_ENABLED: bool = (
+            os.getenv("DATATABLE_FIT_REVIEW_ENABLED", "true").lower()
+            not in {"0", "false", "no"}
+        )
         for key, value in overrides.items():
             setattr(self, key, value)
 

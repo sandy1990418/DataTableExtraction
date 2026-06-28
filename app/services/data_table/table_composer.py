@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from app.config import Settings
+from app.services.data_table.column_policy import filter_user_facing_columns
 from app.services.data_table.llm_client import make_client
 from app.models.data_table import EvidenceBlock
 from app.prompts.data_table import (
@@ -19,6 +20,7 @@ from app.prompts.data_table import (
     TABLE_COMPOSER_SYSTEM,
     TABLE_SINGLE_CALL_SYSTEM,
 )
+from app.services.data_table.table_curator import CuratedTableBrief, render_curated_brief
 from app.services.data_table.source_table_rows import (
     extract_source_table_candidates,
     parse_markdown_table,
@@ -48,6 +50,27 @@ class DraftDataTable(BaseModel):
     headers: list[str]
     rows: list[DraftRow]
     notes: list[str] = []
+
+
+def _normalize_cell_value(value):
+    """Normalize arbitrary LLM cell values into DraftCell-supported scalars."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            normalized = _normalize_cell_value(item)
+            if normalized is None or normalized == "":
+                continue
+            parts.append(str(normalized))
+        return "; ".join(parts) if parts else None
+    if isinstance(value, dict):
+        # Prefer common textual fields; fall back to compact JSON for structured cells.
+        for key in ("value", "text", "name", "label", "summary"):
+            if key in value:
+                return _normalize_cell_value(value.get(key))
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return str(value)
 
 
 def _format_plan(plan: DataTablePlan) -> str:
@@ -116,7 +139,10 @@ def _normalize_notes(raw_notes) -> list[str]:
 
 
 def _parse_draft(data: dict, plan: DataTablePlan) -> DraftDataTable:
-    headers = data.get("headers", [c.name for c in plan.columns])
+    headers = [str(h) for h in data.get("headers", [c.name for c in plan.columns])]
+    headers = filter_user_facing_columns(headers, lambda h: h)
+    if not headers:
+        headers = [c.name for c in plan.columns]
     raw_rows = data.get("rows", [])
     rows: list[DraftRow] = []
 
@@ -133,7 +159,7 @@ def _parse_draft(data: dict, plan: DataTablePlan) -> DraftDataTable:
                 if status not in ("supported", "not_reported", "conflicting", "inferred"):
                     status = "not_reported"
                 cells[header] = DraftCell(
-                    value=raw_cell.get("value"),
+                    value=_normalize_cell_value(raw_cell.get("value")),
                     status=status,  # type: ignore[arg-type]
                     evidence_id=raw_cell.get("evidence_id") or None,
                     quote=raw_cell.get("quote") or None,
@@ -152,6 +178,7 @@ def _parse_draft(data: dict, plan: DataTablePlan) -> DraftDataTable:
 def build_draft_from_source_table(
     evidence_store: list[EvidenceBlock],
     hint: str,
+    min_score: float = 5.0,
 ) -> DraftDataTable | None:
     """Fallback: build a DraftDataTable directly from the best matching source table.
 
@@ -162,7 +189,7 @@ def build_draft_from_source_table(
     if not candidates:
         return None
     best = candidates[0]
-    if best.score < 5.0 or not best.headers or not best.rows:
+    if best.score < min_score or not best.headers or not best.rows:
         return None
 
     headers = best.headers
@@ -404,6 +431,15 @@ _LLM_MAX_ROWS = 12
 _LLM_MAX_CELLS = 60
 
 
+def _curator_guidance_text(curated_brief: CuratedTableBrief | None) -> str:
+    if curated_brief is None:
+        return ""
+    return (
+        "\n\nEditorial curator guidance (optimize the table for this):\n"
+        f"{render_curated_brief(curated_brief)}\n"
+    )
+
+
 def _format_source_tables_for_summary(
     evidence_store: list[EvidenceBlock],
     allowed_ids: set[str],
@@ -552,7 +588,7 @@ def _rows_from_fixed_columns(raw_rows: list, fixed_columns: list[str]) -> list[D
                 if status not in ("supported", "not_reported", "conflicting", "inferred"):
                     status = "not_reported"
                 cells[col] = DraftCell(
-                    value=raw_cell.get("value"),
+                    value=_normalize_cell_value(raw_cell.get("value")),
                     status=status,  # type: ignore[arg-type]
                     evidence_id=raw_cell.get("evidence_id") or None,
                     quote=raw_cell.get("quote") or None,
@@ -570,6 +606,7 @@ async def compose_result_summary(
     source_table_summaries: list[SourceTableSummary],
     settings: Settings,
     result_summary_plan: ResultSummaryPlan | None = None,
+    curated_brief: CuratedTableBrief | None = None,
     repair_errors: list[str] | None = None,
 ) -> DraftDataTable:
     """NotebookLM-style single long-context composer for result_summary mode.
@@ -587,6 +624,10 @@ async def compose_result_summary(
     plan_cols = [c.name for c in plan.columns] if plan.columns else []
     if _ARCH_COL_MARKERS & set(plan_cols):
         # Architecture mode: use plan columns directly (no discovery call)
+        fixed_columns = plan_cols
+    elif plan_cols and plan_cols != RESULT_SUMMARY_HEADERS:
+        # Curator/planner supplied an intentional schema; respect it instead of
+        # drifting back to generic benchmark-oriented discovery.
         fixed_columns = plan_cols
     else:
         # Benchmark/result mode: discover unified schema from all papers
@@ -629,6 +670,7 @@ async def compose_result_summary(
         f"=== Source result tables ===\n{source_tables_str}\n\n"
         f"=== Key text evidence ===\n{text_str}"
         f"{rsp_guidance}"
+        f"{_curator_guidance_text(curated_brief)}"
         f"{repair_section}\n\n"
         f"Produce at most {_LLM_MAX_ROWS} rows. Return compact JSON only."
     )
@@ -691,6 +733,7 @@ async def compose_concept_summary(
     plan: DataTablePlan,
     evidence_store: list[EvidenceBlock],
     settings: Settings,
+    curated_brief: CuratedTableBrief | None = None,
     repair_errors: list[str] | None = None,
 ) -> DraftDataTable:
     """NotebookLM-style concept-synthesis composer for explanatory sources.
@@ -721,6 +764,7 @@ async def compose_concept_summary(
         f"Columns to fill (use exactly, in order): {fixed_columns}\n"
         f"Concepts that must become rows: {concepts}\n\n"
         f"=== Evidence ===\n{evidence_str}"
+        f"{_curator_guidance_text(curated_brief)}"
         f"{repair_section}\n\n"
         f"Produce at most {_CONCEPT_MAX_ROWS} rows. Return compact JSON only."
     )
@@ -756,6 +800,7 @@ async def compose_data_table(
     source_table_summaries: list[SourceTableSummary],
     settings: Settings,
     result_summary_plan: ResultSummaryPlan | None = None,
+    curated_brief: CuratedTableBrief | None = None,
     repair_errors: list[str] | None = None,
 ) -> DraftDataTable:
     client = make_client(settings)
@@ -791,6 +836,7 @@ async def compose_data_table(
         f"Table plan:\n{_format_plan(plan)}\n\n"
         f"Source table summaries (allowed):\n{_format_summaries(source_table_summaries, allowed_ids)}\n\n"
         f"Evidence:\n{_format_evidence(evidence_store, allowed_ids)}"
+        f"{_curator_guidance_text(curated_brief)}"
         f"{repair_section}"
         f"{rsp_guidance}\n\n"
         f"HARD LIMITS: max {max_rows} rows, max {max_cells} total cells.\n"

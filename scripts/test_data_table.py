@@ -22,10 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings
-from app.services.data_table.evidence_store import build_evidence_store
 from app.services.data_table.exporters import (
     compute_table_metrics,
-    to_citation_table,
     to_debug_json,
     to_simple_table,
     write_citations_csv,
@@ -78,7 +76,6 @@ async def main():
     print(f"Parsing document: {doc_name}")
     parsed = parse_markdown(content, doc_name=doc_name)
 
-    from app.models.evidence import EvidenceItem
     from app.services.evidence_layer import build_evidence_layer
 
     evidence_items = build_evidence_layer([parsed], image_analyses=[])
@@ -96,7 +93,6 @@ async def main():
     )
 
     simple = to_simple_table(data_table)
-    citations = to_citation_table(data_table)
     metrics = compute_table_metrics(data_table)
 
     print(f"Table: {data_table.schema_.title}")

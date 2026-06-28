@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from app.config import Settings
+from app.services.data_table.column_policy import filter_user_facing_columns
 from app.services.data_table.llm_client import make_client
 from app.models.data_table import EvidenceBlock
 from app.prompts.data_table import TABLE_PLANNER_SYSTEM
+from app.services.data_table.table_curator import CuratedTableBrief, render_curated_brief
 from app.services.data_table.source_table_summary import SourceTableSummary
 
 if TYPE_CHECKING:
@@ -114,6 +116,97 @@ _FALLBACK_PLAN = DataTablePlan(
     generation_policy="coherent_synthesis",
     reason="Fallback plan — LLM planning failed.",
 )
+
+
+def _columns_from_curated_brief(brief: CuratedTableBrief) -> list[PlannedColumn]:
+    columns = [
+        PlannedColumn(
+            name=col.name,
+            description=col.description or col.name,
+            value_type=col.value_type,
+            evidence_policy=col.evidence_policy,
+        )
+        for col in brief.ideal_columns
+        if col.name.strip()
+    ]
+    return filter_user_facing_columns(columns, lambda col: col.name)
+
+
+def apply_curated_brief_to_plan(
+    plan: DataTablePlan,
+    brief: CuratedTableBrief | None,
+) -> DataTablePlan:
+    """Apply high-confidence editorial guidance to a concrete planner output.
+
+    The LLM planner sees the brief in its prompt, but this deterministic pass is
+    what makes the curator materially affect downstream composition when the
+    planner drifts back to generic/default schemas.
+    """
+    if brief is None or brief.confidence < 0.55:
+        return plan
+
+    if brief.recommended_purpose_type and brief.confidence >= 0.65:
+        plan.table_purpose_type = brief.recommended_purpose_type
+
+    if brief.table_format:
+        plan.table_format = brief.table_format
+
+    if brief.row_grain and (plan.row_grain.lower() in {"", "unknown", "generic"} or brief.confidence >= 0.65):
+        plan.row_grain = brief.row_grain
+
+    curated_columns = _columns_from_curated_brief(brief)
+    if len(curated_columns) >= 3 and brief.confidence >= 0.60:
+        plan.columns = curated_columns
+
+    if brief.candidate_rows and (not plan.candidate_rows or brief.confidence >= 0.70):
+        plan.candidate_rows = list(brief.candidate_rows)
+
+    for warning in brief.warnings:
+        if warning not in plan.warnings:
+            plan.warnings.append(warning)
+
+    reason = f"Curator guidance applied: {brief.reason or brief.user_goal}".strip()
+    plan.reason = f"{plan.reason}\n{reason}".strip() if plan.reason else reason
+    return plan
+
+
+def plan_from_curated_brief(
+    brief: CuratedTableBrief,
+    evidence_store: list[EvidenceBlock],
+    hint: str,
+) -> DataTablePlan:
+    columns = _columns_from_curated_brief(brief)
+    if not columns:
+        columns = list(
+            _CONCEPT_SUMMARY_DEFAULT_COLUMNS
+            if brief.recommended_purpose_type == "concept_summary"
+            else _RESULT_SUMMARY_DEFAULT_COLUMNS
+        )
+
+    return DataTablePlan(
+        table_title=brief.user_goal[:120] or "Curated Data Table",
+        table_purpose=brief.user_goal or hint or "Infer a useful table from the supplied evidence.",
+        table_purpose_type=brief.recommended_purpose_type,
+        row_grain=brief.row_grain or "entity",
+        table_format=brief.table_format,
+        columns=columns,
+        evidence_decisions=[
+            EvidenceDecision(
+                evidence_id=block.evidence_id,
+                decision="use",
+                reason="included by curator fallback plan",
+            )
+            for block in evidence_store
+        ],
+        candidate_rows=list(brief.candidate_rows),
+        generation_policy=(
+            "single_source_table_reconstruction"
+            if brief.synthesis_policy == "source_reconstruction"
+            else "coherent_synthesis"
+        ),
+        warnings=list(brief.warnings),
+        reason=f"Planner failed; using curator fallback plan. {brief.reason}".strip(),
+    )
 
 
 def _extract_json(raw: str) -> dict:
@@ -242,6 +335,12 @@ def _parse_plan(data: dict) -> DataTablePlan:
         columns = list(_RESULT_SUMMARY_DEFAULT_COLUMNS)
     elif purpose_type == "concept_summary" and len(columns) < 3:
         columns = list(_CONCEPT_SUMMARY_DEFAULT_COLUMNS)
+    else:
+        columns = filter_user_facing_columns(columns, lambda col: col.name)
+        if purpose_type == "concept_summary" and len(columns) < 3:
+            columns = list(_CONCEPT_SUMMARY_DEFAULT_COLUMNS)
+        elif purpose_type == "result_summary" and len(columns) < 3:
+            columns = list(_RESULT_SUMMARY_DEFAULT_COLUMNS)
 
     return DataTablePlan(
         table_title=str(data.get("table_title", "Data Table")).strip() or "Data Table",
@@ -266,6 +365,7 @@ async def plan_data_table(
     source_table_summaries: list[SourceTableSummary],
     settings: Settings,
     result_summary_plan: ResultSummaryPlan | None = None,
+    curated_brief: CuratedTableBrief | None = None,
     debug_trace: list | None = None,
 ) -> DataTablePlan:
     client = make_client(settings)
@@ -289,12 +389,22 @@ async def plan_data_table(
             "Use must_include to populate candidate_rows. Add exclude_as_rows to excluded_candidate_rows.\n"
         )
 
+    curator_guidance = ""
+    if curated_brief is not None:
+        curator_guidance = (
+            "\n\nEditorial curator guidance (optimize final table fit to this):\n"
+            f"{render_curated_brief(curated_brief)}\n"
+            "Prefer the curator's row_grain, table purpose, and ideal columns unless the evidence "
+            "clearly contradicts them.\n"
+        )
+
     # summaries + text previews: text previews are essential when the sources are
     # transcripts/articles with no structured tables (concept_summary mode).
     user_msg = (
         f"User hint: {hint}\n\n"
         f"Source table summaries:\n{_format_summaries(source_table_summaries)}\n\n"
         f"Text evidence previews:\n{_format_text_evidence(evidence_store)}"
+        f"{curator_guidance}"
         f"{plan_guidance}\n\n"
         "Return compact JSON only. No markdown fences."
     )
@@ -323,6 +433,8 @@ async def plan_data_table(
                 "error": str(exc),
                 "raw_output_preview": raw[:300] if raw else "(no output)",
             })
+        if curated_brief is not None and curated_brief.confidence >= 0.55:
+            return plan_from_curated_brief(curated_brief, evidence_store, hint)
         return _FALLBACK_PLAN
 
     # Apply ResultSummaryPlan overrides: enforce must_include, columns, exclude_as_rows.
@@ -352,6 +464,8 @@ async def plan_data_table(
                 plan.excluded_candidate_rows.append(
                     ExcludedCandidateRow(row_label=label, reason="dataset/benchmark — not a method/system row")
                 )
+
+    plan = apply_curated_brief_to_plan(plan, curated_brief)
 
     # Fix 3: normalize evidence_ids — LLM may write "tbl_1" instead of the actual evidence_id.
     ev_id_set = {b.evidence_id for b in evidence_store}

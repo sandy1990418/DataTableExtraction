@@ -9,7 +9,7 @@ from app.routes.download import router as download_router
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Data Table Extraction API",
-        description="Generate a grounded data table and export it as PPTX.",
+        description="Generate a grounded data table and export it as CSV or PPTX.",
         version="0.2.0",
     )
 

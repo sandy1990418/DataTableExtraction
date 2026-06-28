@@ -12,7 +12,6 @@ dependencies = [
     "uvicorn[standard]>=0.29",
     "openai>=1.30",
     "python-pptx>=1.0",
-    "pydantic-settings>=2.2",
     "python-dotenv>=1.0",
     "langchain-openai>=1.2.2",
 ]

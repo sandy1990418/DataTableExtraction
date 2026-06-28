@@ -38,6 +38,7 @@ from app.services.data_table.table_composer import (
     _rows_from_fixed_columns,
     compose_concept_summary,
 )
+from app.services.data_table.table_curator import CuratedTableBrief, render_curated_brief
 from app.services.data_table.table_planner import DataTablePlan
 
 logger = logging.getLogger(__name__)
@@ -150,13 +151,19 @@ async def _stage_a_outline(
     plan: DataTablePlan,
     evidence_store: list[EvidenceBlock],
     allowed_ids: set[str],
+    curated_brief: CuratedTableBrief | None = None,
 ) -> TableOutline | None:
     evidence_str = _format_all_evidence_for_concepts(evidence_store, allowed_ids)
     candidates = ", ".join(plan.candidate_rows) if plan.candidate_rows else "(none — enumerate from evidence)"
+    curator_section = (
+        f"\n\nEditorial curator brief:\n{render_curated_brief(curated_brief)}"
+        if curated_brief is not None else ""
+    )
     user_msg = (
         f"User hint: {hint}\n\n"
         f"Table title: {plan.table_title}\n"
         f"Candidate concepts (must all appear): {candidates}\n\n"
+        f"{curator_section}\n\n"
         f"=== Evidence ===\n{evidence_str}\n\n"
         f"Produce the outline for at most {_MAX_CONCEPTS} concepts. Return compact JSON only."
     )
@@ -176,6 +183,7 @@ async def _stage_b_row(
     concept: ConceptOutline,
     columns: list[str],
     evidence_str: str,
+    curated_brief: CuratedTableBrief | None = None,
     feedback: list[str] | None = None,
 ) -> DraftRow | None:
     key_points = "\n".join(f"- {p}" for p in concept.key_points) or "(none)"
@@ -186,12 +194,17 @@ async def _stage_b_row(
             "\n\nEDITOR FEEDBACK on the previous draft of this row — fix every issue:\n"
             + "\n".join(f"- {i}" for i in feedback)
         )
+    curator_section = (
+        f"\n\nEditorial curator brief:\n{render_curated_brief(curated_brief)}"
+        if curated_brief is not None else ""
+    )
     user_msg = (
         f"User hint: {hint}\n\n"
         f"Concept: {concept.name}\n"
         f"Columns to fill (use exactly, in order): {columns}\n"
         f"Key points from the source (work in every applicable one):\n{key_points}\n"
         f"Related concepts: {related}\n\n"
+        f"{curator_section}\n\n"
         f"=== Evidence for this concept ===\n{evidence_str}"
         f"{feedback_section}\n\n"
         "Return compact JSON only."
@@ -253,6 +266,7 @@ async def run_concept_workflow(
     plan: DataTablePlan,
     evidence_store: list[EvidenceBlock],
     settings: Settings,
+    curated_brief: CuratedTableBrief | None = None,
     debug_trace: list | None = None,
 ) -> DraftDataTable:
     """Run the four-stage concept workflow; fall back to the single-call composer
@@ -263,14 +277,19 @@ async def run_concept_workflow(
     columns = [c.name for c in plan.columns] if plan.columns else []
 
     # Stage A — outline
-    outline = await _stage_a_outline(client, model, hint, plan, evidence_store, allowed_ids)
+    outline = await _stage_a_outline(
+        client, model, hint, plan, evidence_store, allowed_ids,
+        curated_brief=curated_brief,
+    )
     if outline is None:
         if debug_trace is not None:
             debug_trace.append({
                 "stage": "concept_workflow",
                 "outcome": "outline_failed_fallback_single_call",
             })
-        return await compose_concept_summary(hint, plan, evidence_store, settings)
+        return await compose_concept_summary(
+            hint, plan, evidence_store, settings, curated_brief=curated_brief
+        )
 
     outlines_by_name = {c.name: c for c in outline.concepts}
     if debug_trace is not None:
@@ -291,7 +310,8 @@ async def run_concept_workflow(
         async with semaphore:
             return await _stage_b_row(
                 client, model, hint, concept, columns,
-                concept_evidence[concept.name], feedback=feedback,
+                concept_evidence[concept.name], curated_brief=curated_brief,
+                feedback=feedback,
             )
 
     row_results = await asyncio.gather(*(_bounded_row(c) for c in outline.concepts))

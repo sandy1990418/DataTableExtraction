@@ -4,10 +4,6 @@ from __future__ import annotations
 
 import io
 import re
-import time
-import uuid
-from pathlib import Path
-from urllib.parse import quote
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -30,9 +26,6 @@ HEADER_FG = RGBColor(0xFF, 0xFF, 0xFF)
 ALT_BG = RGBColor(0xDD, 0xE8, 0xF5)
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 
-STORE_DIR = Path("/tmp/backend-table-pptx")
-_store: dict[str, tuple[Path, str, float]] = {}
-
 
 def safe_pptx_filename(filename: str) -> str:
     clean = re.sub(r"[\\/\r\n\t]+", " ", filename).strip()
@@ -49,41 +42,6 @@ def ascii_fallback_filename(filename: str) -> str:
     if ascii_name.lower() == "pptx":
         return "table.pptx"
     return ascii_name or "table.pptx"
-
-
-def content_disposition(filename: str) -> str:
-    safe_name = safe_pptx_filename(filename)
-    fallback = ascii_fallback_filename(safe_name)
-    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(safe_name)}'
-
-
-def store_pptx(data: bytes, filename: str, ttl_seconds: int) -> str:
-    token = uuid.uuid4().hex
-    STORE_DIR.mkdir(parents=True, exist_ok=True)
-    path = STORE_DIR / f"{token}.pptx"
-    path.write_bytes(data)
-    _store[token] = (path, safe_pptx_filename(filename), time.monotonic() + ttl_seconds)
-    return token
-
-
-def get_pptx_entry(token: str) -> tuple[bytes, str] | None:
-    entry = _store.get(token)
-    if entry is None:
-        return None
-    path, filename, expiry = entry
-    if time.monotonic() > expiry or not path.exists():
-        _store.pop(token, None)
-        path.unlink(missing_ok=True)
-        return None
-    return path.read_bytes(), filename
-
-
-def evict_expired() -> None:
-    now = time.monotonic()
-    expired = [token for token, entry in _store.items() if now > entry[2]]
-    for token in expired:
-        path, _, _ = _store.pop(token)
-        path.unlink(missing_ok=True)
 
 
 def _add_title(slide, text: str) -> None:

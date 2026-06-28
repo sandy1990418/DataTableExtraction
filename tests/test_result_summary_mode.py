@@ -188,6 +188,15 @@ def _make_mock_client(column_response: dict, rows_response: dict) -> AsyncMock:
     return mock_client
 
 
+def _make_single_response_client(rows_response: dict) -> AsyncMock:
+    """Create a mock OpenAI client for custom-schema result summaries."""
+    mock_client = AsyncMock()
+    rows_resp = MagicMock()
+    rows_resp.choices[0].message.content = json.dumps(rows_response)
+    mock_client.chat.completions.create = AsyncMock(return_value=rows_resp)
+    return mock_client
+
+
 @pytest.mark.asyncio
 async def test_compose_result_summary_calls_llm_not_long_form(llm_result_summary_response):
     """compose_result_summary makes exactly 2 LLM calls: column discovery + one single rows call."""
@@ -285,6 +294,51 @@ async def test_compose_result_summary_headers_discovered_from_data(llm_result_su
     assert "Method / System" in draft.headers
     assert "F1 Score (%)" in draft.headers
     assert len(draft.headers) >= 3
+
+
+@pytest.mark.asyncio
+async def test_compose_result_summary_respects_custom_plan_columns():
+    """Custom planner/curator columns should bypass benchmark column discovery."""
+    block = _make_block()
+    custom_cols = ["System", "Memory Architecture", "Decision-Relevant Tradeoff"]
+    plan = DataTablePlan(
+        table_title="Memory Architecture Comparison",
+        table_purpose="Compare system designs.",
+        table_purpose_type="result_summary",
+        row_grain="system",
+        table_format="wide",
+        columns=[PlannedColumn(name=h, description=h, value_type="string") for h in custom_cols],
+        evidence_decisions=[EvidenceDecision(evidence_id="ev_1", decision="use", reason="primary")],
+        candidate_rows=["A-MEM"],
+        generation_policy="coherent_synthesis",
+        reason="curated",
+    )
+
+    from app.config import Settings
+    settings = MagicMock(spec=Settings)
+    settings.OPENAI_API_KEY = "test"
+    settings.OPENAI_BASE_URL = None
+    settings.OPENAI_MODEL = "gpt-4o-mini"
+
+    rows_response = {
+        "rows": [{
+            "row_label": "A-MEM",
+            "cells": {
+                "System": {"value": "A-MEM", "status": "supported", "evidence_id": "ev_1", "quote": "A-MEM"},
+                "Memory Architecture": {"value": "Adaptive memory", "status": "inferred", "evidence_id": "ev_1", "quote": "A-MEM"},
+                "Decision-Relevant Tradeoff": {"value": "Better recall with added complexity", "status": "inferred", "evidence_id": "ev_1", "quote": "best overall"},
+            },
+        }],
+    }
+    with patch("app.services.data_table.table_composer.make_client") as mock_openai:
+        mock_client = _make_single_response_client(rows_response)
+        mock_openai.return_value = mock_client
+
+        draft = await compose_result_summary("Compare architecture", plan, [block], [], settings)
+
+    assert mock_client.chat.completions.create.call_count == 1
+    assert draft.headers == custom_cols
+    assert draft.rows[0].cells["Memory Architecture"].value == "Adaptive memory"
 
 
 # ── format_source_tables_for_summary ────────────────────────────────────────

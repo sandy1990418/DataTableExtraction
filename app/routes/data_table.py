@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.models.schemas import DocumentInput
+from app.services.data_table.artifact_exporter import export_data_table_artifacts
 from app.services.data_table.exporters import (
     to_citation_table,
     to_debug_json,
-    to_pptx_table,
     to_simple_table,
 )
 from app.services.data_table.pipeline import generate_data_table
-from app.services.pipeline import build_evidence, render_pptx, resolve_documents
+from app.services.pipeline import build_evidence, resolve_documents
 
 router = APIRouter()
+
+ExportFormat = Literal["csv", "pptx"]
 
 
 class DataTableRequest(BaseModel):
@@ -27,6 +30,10 @@ class DataTableRequest(BaseModel):
     analyze_images: bool = Field(default=True)
     max_rows: int = Field(default=20, ge=1, le=100)
     max_columns: int = Field(default=6, ge=3, le=12)
+    output_formats: list[ExportFormat] = Field(
+        default_factory=lambda: ["pptx"],
+        description="Download artifact formats to create.",
+    )
 
 
 @router.post("/data-table", summary="Documents + hint → NotebookLM-style grounded data table")
@@ -45,15 +52,14 @@ async def data_table_endpoint(body: DataTableRequest, settings: Settings = Depen
     simple = to_simple_table(data_table)
     citations = to_citation_table(data_table)
     debug = to_debug_json(data_table)
-    pptx_table = to_pptx_table(data_table)
-    pptx = await asyncio.to_thread(
-        render_pptx,
-        [pptx_table],
-        pptx_table["title"],
+    artifacts = await asyncio.to_thread(
+        export_data_table_artifacts,
+        data_table,
+        body.output_formats,
         settings,
     )
 
-    return {
+    payload = {
         "type": "data_table",
         "table": simple,
         "citations": citations,
@@ -61,5 +67,11 @@ async def data_table_endpoint(body: DataTableRequest, settings: Settings = Depen
         "metrics": data_table.metrics,
         "debug_trace": data_table.debug_trace,
         "warnings": data_table.warnings,
-        "pptx": pptx,
+        "artifacts": artifacts,
     }
+    # Backward-compatible shortcuts for existing clients.
+    if "pptx" in artifacts:
+        payload["pptx"] = artifacts["pptx"]
+    if "csv" in artifacts:
+        payload["csv"] = artifacts["csv"]
+    return payload

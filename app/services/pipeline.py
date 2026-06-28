@@ -12,7 +12,6 @@ from app.models.schemas import DocumentInput
 from app.services.document_parser import parse_markdown
 from app.services.evidence_layer import build_evidence_layer
 from app.services.image_analysis import analyze_images_batch
-from app.tools.table_pptx import build_tables_pptx, evict_expired, store_pptx
 
 logger = logging.getLogger(__name__)
 
@@ -63,18 +62,3 @@ async def build_evidence(parsed_docs, settings: Settings, analyze_images: bool):
                 image_analysis_map.append({"type": "other", "caption": img.alt, "insight": "", "table": None})
 
     return build_evidence_layer(parsed_docs, image_analysis_map)
-
-
-def render_pptx(pptx_tables: list[dict], title: str, settings: Settings) -> dict:
-    """Render tables to a PPTX and return a download descriptor."""
-    if not pptx_tables:
-        return {"type": "text", "message": "No table was produced."}
-    try:
-        pptx_bytes = build_tables_pptx(pptx_tables)
-    except Exception as exc:
-        logger.error("build_tables_pptx failed: %s", exc, exc_info=True)
-        return {"type": "error", "message": f"PPTX generation failed: {exc}"}
-    evict_expired()
-    filename = f"{title}.pptx"
-    token = store_pptx(pptx_bytes, filename, settings.DOWNLOAD_TTL_SECONDS)
-    return {"type": "download", "url": f"/download/{token}", "filename": filename}

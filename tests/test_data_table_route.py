@@ -15,7 +15,7 @@ from app.models.data_table import (
     RowEntity,
 )
 from app.routes import data_table as data_table_route
-from app.tools import table_pptx
+from app.tools import file_store
 
 
 def test_app_exposes_only_data_table_business_routes() -> None:
@@ -76,7 +76,7 @@ def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -
     monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
     monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
     monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
-    monkeypatch.setattr(table_pptx, "STORE_DIR", tmp_path)
+    monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
 
     client = TestClient(create_app())
     response = client.post(
@@ -87,6 +87,7 @@ def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -
     assert response.status_code == 200
     payload = response.json()
     assert payload["type"] == "data_table"
+    assert "artifacts" in payload
     assert payload["pptx"]["type"] == "download"
     assert payload["pptx"]["filename"] == "Exported Results.pptx"
 
@@ -101,8 +102,70 @@ def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -
     assert table_shape.table.cell(1, 1).text == "92.5"
 
 
+def test_data_table_response_can_export_csv_only(monkeypatch, tmp_path) -> None:
+    async def fake_build_evidence(parsed_docs, settings, analyze_images):
+        return []
+
+    async def fake_generate_data_table(**kwargs):
+        return _make_table()
+
+    monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
+    monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
+    monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
+    monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
+
+    client = TestClient(create_app())
+    response = client.post(
+        "/data-table",
+        json={
+            "documents": [{"content": "# Results"}],
+            "output_formats": ["csv"],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert "pptx" not in payload
+    assert payload["csv"]["type"] == "download"
+    assert payload["csv"]["filename"] == "Exported Results.csv"
+
+    download = client.get(payload["csv"]["url"])
+    assert download.status_code == 200
+    assert download.headers["content-type"].startswith("text/csv")
+    assert "Model,Score" in download.content.decode("utf-8-sig")
+    assert "Model A,92.5" in download.content.decode("utf-8-sig")
+
+
+def test_data_table_response_can_export_csv_and_pptx(monkeypatch, tmp_path) -> None:
+    async def fake_build_evidence(parsed_docs, settings, analyze_images):
+        return []
+
+    async def fake_generate_data_table(**kwargs):
+        return _make_table()
+
+    monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
+    monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
+    monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
+    monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
+
+    client = TestClient(create_app())
+    response = client.post(
+        "/data-table",
+        json={
+            "documents": [{"content": "# Results"}],
+            "output_formats": ["csv", "pptx"],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload["artifacts"]) == {"csv", "pptx"}
+    assert payload["csv"]["filename"] == "Exported Results.csv"
+    assert payload["pptx"]["filename"] == "Exported Results.pptx"
+
+
 def test_data_table_empty_evidence_flow_still_exports_pptx(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(table_pptx, "STORE_DIR", tmp_path)
+    monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
     client = TestClient(create_app())
 
     response = client.post(

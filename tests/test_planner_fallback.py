@@ -7,6 +7,7 @@ from app.models.data_table import EvidenceBlock, SourceRef
 from app.services.data_table.table_composer import (
     DraftDataTable,
     _normalize_notes,
+    _normalize_cell_value,
     _parse_draft,
     build_draft_from_source_table,
 )
@@ -103,6 +104,23 @@ def test_build_draft_no_table_evidence():
     assert draft is None
 
 
+def test_build_draft_from_source_table_can_bypass_result_score_for_reconstruction():
+    generic_table = """\
+| Item | Explanation |
+| --- | --- |
+| Scope | What the system covers |
+| Risk | What to watch |
+"""
+    block = _make_block(table_md=generic_table, title="Planning Notes")
+
+    assert build_draft_from_source_table([block], hint="") is None
+
+    draft = build_draft_from_source_table([block], hint="", min_score=0.0)
+    assert draft is not None
+    assert draft.headers == ["Item", "Explanation"]
+    assert [r.row_label for r in draft.rows] == ["Scope", "Risk"]
+
+
 def test_fallback_plan_triggers_source_table_not_composer(monkeypatch):
     """When the planner returns the fallback plan, compose_data_table must NOT be called."""
     called = []
@@ -152,6 +170,16 @@ def test_normalize_notes_none():
     assert _normalize_notes(None) == []
 
 
+def test_normalize_cell_value_list_from_llm():
+    assert _normalize_cell_value(["Sam Altman", "Elon Musk", "OpenAI"]) == (
+        "Sam Altman; Elon Musk; OpenAI"
+    )
+
+
+def test_normalize_cell_value_dict_from_llm():
+    assert _normalize_cell_value({"name": "OpenAI", "role": "company"}) == "OpenAI"
+
+
 def test_parse_draft_notes_as_list_of_dicts():
     plan = DataTablePlan(
         table_title="T",
@@ -169,3 +197,66 @@ def test_parse_draft_notes_as_list_of_dicts():
     }
     draft = _parse_draft(data, plan)
     assert draft.notes == ["This is a note.", "Another note."]
+
+
+def test_parse_draft_normalizes_list_cell_values():
+    plan = DataTablePlan(
+        table_title="T",
+        table_purpose="P",
+        row_grain="entity",
+        columns=[
+            PlannedColumn(name="Entity", description="d"),
+            PlannedColumn(name="Related", description="d", value_type="list"),
+        ],
+        evidence_decisions=[],
+        reason="",
+    )
+    data = {
+        "headers": ["Entity", "Related"],
+        "rows": [{
+            "row_label": "OpenAI",
+            "cells": {
+                "Entity": {"value": "OpenAI", "status": "supported"},
+                "Related": {
+                    "value": ["Sam Altman", "Elon Musk", "OpenAI"],
+                    "status": "inferred",
+                    "evidence_id": "ev_1",
+                    "quote": "Sam Altman",
+                },
+            },
+        }],
+    }
+
+    draft = _parse_draft(data, plan)
+
+    assert draft.rows[0].cells["Related"].value == "Sam Altman; Elon Musk; OpenAI"
+
+
+def test_parse_draft_drops_internal_headers_from_llm():
+    plan = DataTablePlan(
+        table_title="T",
+        table_purpose="P",
+        row_grain="entity",
+        columns=[
+            PlannedColumn(name="Entity", description="d"),
+            PlannedColumn(name="Why It Matters", description="d"),
+        ],
+        evidence_decisions=[],
+        reason="",
+    )
+    data = {
+        "headers": ["Entity", "Evidence Strength", "Why It Matters"],
+        "rows": [{
+            "row_label": "OpenAI",
+            "cells": {
+                "Entity": {"value": "OpenAI", "status": "supported"},
+                "Evidence Strength": {"value": "high", "status": "inferred"},
+                "Why It Matters": {"value": "It is central to the source.", "status": "inferred"},
+            },
+        }],
+    }
+
+    draft = _parse_draft(data, plan)
+
+    assert draft.headers == ["Entity", "Why It Matters"]
+    assert "Evidence Strength" not in draft.rows[0].cells

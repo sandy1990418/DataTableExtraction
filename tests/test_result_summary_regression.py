@@ -125,6 +125,30 @@ def test_parse_plan_result_summary_with_good_columns_preserved():
     assert [c.name for c in plan.columns] == RESULT_SUMMARY_HEADERS
 
 
+def test_parse_plan_drops_internal_evidence_strength_column():
+    data = {
+        "table_title": "T",
+        "table_purpose": "P",
+        "table_purpose_type": "system_comparison",
+        "row_grain": "person",
+        "table_format": "wide",
+        "columns": [
+            {"name": "Person", "description": "Person", "value_type": "string", "evidence_policy": "mixed"},
+            {"name": "Role", "description": "Role", "value_type": "string", "evidence_policy": "mixed"},
+            {"name": "Evidence Strength", "description": "Internal confidence", "value_type": "string", "evidence_policy": "mixed"},
+            {"name": "Why It Matters", "description": "User-facing takeaway", "value_type": "string", "evidence_policy": "mixed"},
+        ],
+        "evidence_decisions": [],
+        "candidate_rows": ["Sam Altman"],
+        "generation_policy": "coherent_synthesis",
+        "reason": "",
+    }
+
+    plan = _parse_plan(data)
+
+    assert [c.name for c in plan.columns] == ["Person", "Role", "Why It Matters"]
+
+
 # ── Fix 2: verifier uses draft.headers for final schema ──────────────────────
 
 def test_verify_draft_table_uses_draft_headers_not_plan_columns():
