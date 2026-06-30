@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test for the NotebookLM-style data table pipeline.
+"""Smoke test for the DeepAgent data table workflow.
 
 Usage:
     python scripts/test_data_table.py [path/to/sample.md]
@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings
+from app.models.schemas import DocumentInput
 from app.services.data_table.exporters import (
     compute_table_metrics,
     to_debug_json,
@@ -30,8 +31,14 @@ from app.services.data_table.exporters import (
     write_debug_json,
     write_table_csv,
 )
-from app.services.data_table.pipeline import generate_data_table
-from app.services.document_parser import parse_markdown
+from app.services.data_table.deepagent_table_agent import (
+    DeepAgentCellSpec,
+    DeepAgentRowSpec,
+    DeepAgentTableSpec,
+    SourceMaterialRef,
+    generate_data_table_from_documents,
+    grounded_table_from_spec,
+)
 
 
 SAMPLE_MD = """\
@@ -73,21 +80,17 @@ async def main():
         content = SAMPLE_MD
         doc_name = "sample.md"
 
-    print(f"Parsing document: {doc_name}")
-    parsed = parse_markdown(content, doc_name=doc_name)
-
-    from app.services.evidence_layer import build_evidence_layer
-
-    evidence_items = build_evidence_layer([parsed], image_analyses=[])
-    print(f"Evidence blocks: {len(evidence_items)}")
+    documents = [DocumentInput(name=doc_name, content=content)]
+    print(f"Source documents: {len(documents)}")
 
     hint = "Compare speech models by architecture, streaming support, BLEU scores, and limitations."
     print(f"Hint: {hint}\n")
 
-    data_table = await generate_data_table(
-        evidence_items=evidence_items,
+    data_table = await generate_data_table_from_documents(
+        documents=documents,
         hint=hint,
         settings=settings,
+        analyze_images=False,
         max_rows=10,
         max_columns=5,
     )
@@ -120,28 +123,42 @@ async def main():
 
 
 def _offline_test():
-    from app.models.evidence import EvidenceItem
-    from app.services.data_table.evidence_store import build_evidence_store
-
-    items = [
-        EvidenceItem(
-            kind="text_fact",
-            source_ref="sample.md:lines:1-5",
-            title="Qwen2.5-Omni",
-            content="Qwen2.5-Omni supports streaming and achieves BLEU 45.6.",
-        ),
-        EvidenceItem(
-            kind="text_fact",
-            source_ref="sample.md:lines:6-10",
-            title="Whisper v3",
-            content="Whisper v3 does not support streaming. BLEU 41.2.",
-        ),
-    ]
-    store = build_evidence_store(items)
-    print(f"Evidence blocks created: {len(store)}")
-    for b in store:
-        print(f"  [{b.evidence_id}] {b.title}: keywords={b.keywords[:5]}")
-    print("Offline test passed.")
+    spec = DeepAgentTableSpec(
+        table_title="Speech Models",
+        table_purpose="Compare streaming support and BLEU.",
+        table_purpose_type="result_summary",
+        row_grain="model",
+        table_format="wide",
+        headers=["Model", "Streaming", "BLEU"],
+        rows=[
+            DeepAgentRowSpec(
+                row_label="Qwen2.5-Omni",
+                cells={
+                    "Model": DeepAgentCellSpec(value="Qwen2.5-Omni", status="supported", source_id="source_1", quote="Qwen2.5-Omni supports streaming"),
+                    "Streaming": DeepAgentCellSpec(value="Yes", status="supported", source_id="source_1", quote="supports streaming"),
+                    "BLEU": DeepAgentCellSpec(value=45.6, status="supported", source_id="source_1", quote="BLEU 45.6"),
+                },
+            ),
+            DeepAgentRowSpec(
+                row_label="Whisper v3",
+                cells={
+                    "Model": DeepAgentCellSpec(value="Whisper v3", status="supported", source_id="source_1", quote="Whisper v3"),
+                    "Streaming": DeepAgentCellSpec(value="No", status="supported", source_id="source_1", quote="does not support streaming"),
+                    "BLEU": DeepAgentCellSpec(value=41.2, status="supported", source_id="source_1", quote="BLEU 41.2"),
+                },
+            ),
+        ],
+    )
+    table = grounded_table_from_spec(
+        spec=spec,
+        sources=[SourceMaterialRef(source_id="source_1", name="sample.md")],
+        hint="Compare speech models.",
+        max_rows=10,
+        max_columns=5,
+    )
+    print(f"Rows created: {len(table.rows)}")
+    print(f"Columns created: {len(table.schema_.columns)}")
+    print("Offline conversion test passed.")
 
 
 if __name__ == "__main__":

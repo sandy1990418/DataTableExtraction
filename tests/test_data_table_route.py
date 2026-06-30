@@ -67,15 +67,14 @@ def _make_table() -> GroundedDataTable:
 
 
 def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -> None:
-    async def fake_build_evidence(parsed_docs, settings, analyze_images):
-        return []
-
     async def fake_generate_data_table(**kwargs):
         return _make_table()
 
-    monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
-    monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
-    monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
+    monkeypatch.setattr(
+        data_table_route,
+        "generate_data_table_from_documents",
+        fake_generate_data_table,
+    )
     monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
 
     client = TestClient(create_app())
@@ -103,15 +102,14 @@ def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -
 
 
 def test_data_table_response_can_export_csv_only(monkeypatch, tmp_path) -> None:
-    async def fake_build_evidence(parsed_docs, settings, analyze_images):
-        return []
-
     async def fake_generate_data_table(**kwargs):
         return _make_table()
 
-    monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
-    monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
-    monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
+    monkeypatch.setattr(
+        data_table_route,
+        "generate_data_table_from_documents",
+        fake_generate_data_table,
+    )
     monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
 
     client = TestClient(create_app())
@@ -137,15 +135,14 @@ def test_data_table_response_can_export_csv_only(monkeypatch, tmp_path) -> None:
 
 
 def test_data_table_response_can_export_csv_and_pptx(monkeypatch, tmp_path) -> None:
-    async def fake_build_evidence(parsed_docs, settings, analyze_images):
-        return []
-
     async def fake_generate_data_table(**kwargs):
         return _make_table()
 
-    monkeypatch.setattr(data_table_route, "resolve_documents", lambda documents: [])
-    monkeypatch.setattr(data_table_route, "build_evidence", fake_build_evidence)
-    monkeypatch.setattr(data_table_route, "generate_data_table", fake_generate_data_table)
+    monkeypatch.setattr(
+        data_table_route,
+        "generate_data_table_from_documents",
+        fake_generate_data_table,
+    )
     monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
 
     client = TestClient(create_app())

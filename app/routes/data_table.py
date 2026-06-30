@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
@@ -16,8 +16,7 @@ from app.services.data_table.exporters import (
     to_debug_json,
     to_simple_table,
 )
-from app.services.data_table.pipeline import generate_data_table
-from app.services.pipeline import build_evidence, resolve_documents
+from app.services.data_table.deepagent_table_agent import generate_data_table_from_documents
 
 router = APIRouter()
 
@@ -38,16 +37,17 @@ class DataTableRequest(BaseModel):
 
 @router.post("/data-table", summary="Documents + hint → NotebookLM-style grounded data table")
 async def data_table_endpoint(body: DataTableRequest, settings: Settings = Depends(get_settings)):
-    parsed_docs = resolve_documents(body.documents)
-    evidence_items = await build_evidence(parsed_docs, settings, body.analyze_images)
-
-    data_table = await generate_data_table(
-        evidence_items=evidence_items,
-        hint=body.hint,
-        settings=settings,
-        max_rows=body.max_rows,
-        max_columns=body.max_columns,
-    )
+    try:
+        data_table = await generate_data_table_from_documents(
+            documents=body.documents,
+            hint=body.hint,
+            settings=settings,
+            analyze_images=body.analyze_images,
+            max_rows=body.max_rows,
+            max_columns=body.max_columns,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     simple = to_simple_table(data_table)
     citations = to_citation_table(data_table)

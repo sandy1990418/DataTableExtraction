@@ -6,9 +6,8 @@ Generate a grounded table from Markdown documents and export the result as a dow
 
 ```text
 Markdown documents
-  -> parse text, source tables, and image references
-  -> build a unified evidence store
-  -> plan, compose, and verify a grounded data table
+  -> compose source material, including optional image-analysis blocks
+  -> DeepAgent applies the data-table skill and calls create_data_table
   -> render the table into PPTX
   -> download through /download/{token}
 ```
@@ -25,9 +24,9 @@ Important environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | empty | API key used by the table pipeline |
+| `OPENAI_API_KEY` | empty | API key used by the DeepAgent table workflow |
 | `OPENAI_BASE_URL` | OpenAI | Optional OpenAI-compatible endpoint |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Model used for planning and extraction |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model used by the DeepAgent table workflow and extraction |
 | `MAX_TOKENS` | `-1` | Maximum completion tokens |
 | `TEMPERATURE` | `0.3` | Model sampling temperature |
 | `LLM_TIMEOUT_SECONDS` | `120` | LLM request timeout |

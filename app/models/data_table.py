@@ -20,19 +20,6 @@ class SourceRef(BaseModel):
     char_end: int | None = None
 
 
-class EvidenceBlock(BaseModel):
-    evidence_id: str
-    source_id: str
-    document_name: str | None = None
-    kind: str
-    title: str | None = None
-    text: str
-    table_markdown: str | None = None
-    image_path: str | None = None
-    source_ref: SourceRef
-    keywords: list[str] = Field(default_factory=list)
-
-
 class DataTableColumn(BaseModel):
     name: str
     role: Literal["entity", "attribute", "metric", "date", "category", "notes"]

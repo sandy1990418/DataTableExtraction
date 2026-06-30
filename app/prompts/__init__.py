@@ -1,1 +1,1 @@
-"""LLM prompts used by the data-table pipeline."""
+"""Prompt constants used by optional source analysis helpers."""

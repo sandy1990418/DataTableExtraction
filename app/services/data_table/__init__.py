@@ -1,1 +1,1 @@
-"""NotebookLM-style grounded data table generation pipeline."""
+"""DeepAgent-backed grounded data table generation."""

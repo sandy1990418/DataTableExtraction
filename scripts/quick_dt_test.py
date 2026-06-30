@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Quick smoke test for data table pipeline using AMem/MemGPT/MemoryBank/MemoryOS papers."""
+"""Quick smoke test for DeepAgent data table generation."""
 import asyncio
 import json
 import sys
@@ -9,9 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config import Settings
-from app.services.data_table.pipeline import generate_data_table
-from app.services.document_parser import parse_markdown
-from app.services.evidence_layer import build_evidence_layer
+from app.models.schemas import DocumentInput
+from app.services.data_table.deepagent_table_agent import generate_data_table_from_documents
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "parsed"
 HINT = "Compare these memory experiment result."
@@ -19,32 +18,28 @@ HINT = "Compare these memory experiment result."
 async def main():
     settings = Settings()
 
-    parsed_docs = []
+    documents = []
     for md_file in sorted(DATA_DIR.glob("*.md")):
-        print(f"Parsing {md_file.name}...")
-        doc = parse_markdown(md_file.read_text(), doc_name=md_file.name, base_dir=str(DATA_DIR))
-        parsed_docs.append(doc)
+        print(f"Loading {md_file.name}...")
+        documents.append(
+            DocumentInput(name=md_file.name, file_path=str(md_file), base_dir=str(DATA_DIR))
+        )
 
-    evidence_items = build_evidence_layer(parsed_docs, [{"type": "other", "caption": "", "insight": "", "table": None}] * sum(len(d.images) for d in parsed_docs))
-
-    print(f"\nTotal evidence items: {len(evidence_items)}")
+    print(f"\nTotal documents: {len(documents)}")
     print(f"Hint: {HINT}\n")
 
-    result = await generate_data_table(evidence_items, HINT, settings, max_rows=15, max_columns=7)
+    result = await generate_data_table_from_documents(
+        documents=documents,
+        hint=HINT,
+        settings=settings,
+        analyze_images=False,
+        max_rows=15,
+        max_columns=7,
+    )
 
-    print(f"Strategy: {next((t['strategy'] for t in result.debug_trace if t.get('stage') == 'intent'), 'unknown')}")
     print(f"Columns: {[c.name for c in result.schema_.columns]}")
     print(f"Rows: {len(result.rows)}")
-
-    text_inject = next((t for t in result.debug_trace if t.get('stage') == 'text_table_injection'), None)
-    if text_inject:
-        print(f"Text tables injected: {text_inject['injected_count']}")
-    else:
-        print("WARNING: text_table_injection stage NOT found")
-
-    text_extractions = [t for t in result.debug_trace if t.get('stage') == 'text_table_extraction']
-    for t in text_extractions:
-        print(f"  Extracted from {t['document']}: {t['row_count']} rows, score={t['score']}, headers={t['headers'][:4]}")
+    print(f"Debug stages: {[t.get('stage') for t in result.debug_trace]}")
 
     print()
     print("=== TABLE ===")
