@@ -20,6 +20,7 @@ from app.config import Settings
 from app.models.data_table import (
     CellCitation,
     DataTableColumn,
+    DataTablePlan,
     DataTableSchema,
     GroundedCell,
     GroundedDataTable,
@@ -95,6 +96,11 @@ class DeepAgentRowSpec(BaseModel):
 class DeepAgentTableSpec(BaseModel):
     table_title: str = Field(default="Data Table", max_length=160)
     table_purpose: str = Field(default="", max_length=500)
+    source_summary: str = Field(default="", max_length=1500)
+    key_findings: list[str] = Field(default_factory=list, max_length=20)
+    row_strategy: str = Field(default="", max_length=1000)
+    column_strategy: str = Field(default="", max_length=1000)
+    source_gaps: list[str] = Field(default_factory=list, max_length=20)
     table_purpose_type: Literal[
         "concept_summary",
         "result_summary",
@@ -130,7 +136,13 @@ def _empty_schema(hint: str) -> DataTableSchema:
 
 def _empty_table(hint: str, warning: str) -> GroundedDataTable:
     table = GroundedDataTable(
-        **{"schema": _empty_schema(hint), "warnings": [warning], "debug_trace": []}
+        **{
+            "schema": _empty_schema(hint),
+            "summary": "No source material was available for table generation.",
+            "plan": DataTablePlan(source_gaps=[warning], reason=warning),
+            "warnings": [warning],
+            "debug_trace": [],
+        }
     )
     table.metrics = compute_table_metrics(table)
     return table
@@ -266,12 +278,23 @@ async def generate_data_table_from_documents(
     if not source_material:
         return _empty_table(hint, "No source material found. Cannot generate data table.")
     return await run_deepagent_table_agent(
-        task=hint or "Create the most useful grounded data table from the supplied source material.",
+        task=build_table_task(hint, max_rows=max_rows, max_columns=max_columns),
         source_material=source_material,
         sources=sources,
         settings=settings,
         max_rows=max_rows,
         max_columns=max_columns,
+    )
+
+
+def build_table_task(hint: str, *, max_rows: int, max_columns: int) -> str:
+    requested_table = hint.strip() or "Create the most useful grounded data table."
+    return (
+        f"{requested_table}\n\n"
+        "Before the final create_data_table call, inspect the source material and synthesize "
+        "the useful information into source_summary, key_findings, row_strategy, "
+        "column_strategy, and source_gaps. Then produce the final table content. "
+        f"Keep the final table within {max_rows} rows and {max_columns} columns."
     )
 
 
@@ -284,6 +307,11 @@ def _make_tools(captured: dict[str, DeepAgentTableSpec]):
     def create_data_table(
         table_title: str,
         table_purpose: str,
+        source_summary: str,
+        key_findings: list[str],
+        row_strategy: str,
+        column_strategy: str,
+        source_gaps: list[str],
         table_purpose_type: Literal[
             "concept_summary",
             "result_summary",
@@ -305,6 +333,11 @@ def _make_tools(captured: dict[str, DeepAgentTableSpec]):
         spec = DeepAgentTableSpec(
             table_title=table_title,
             table_purpose=table_purpose,
+            source_summary=source_summary,
+            key_findings=key_findings,
+            row_strategy=row_strategy,
+            column_strategy=column_strategy,
+            source_gaps=source_gaps,
             table_purpose_type=table_purpose_type,
             row_grain=row_grain,
             table_format=table_format,
@@ -633,6 +666,15 @@ def grounded_table_from_spec(
                 columns=columns,
             ),
             "rows": grounded_rows,
+            "summary": spec.source_summary.strip(),
+            "plan": DataTablePlan(
+                source_summary=spec.source_summary.strip(),
+                key_findings=[finding.strip() for finding in spec.key_findings if finding.strip()],
+                row_strategy=spec.row_strategy.strip(),
+                column_strategy=spec.column_strategy.strip(),
+                source_gaps=[gap.strip() for gap in spec.source_gaps if gap.strip()],
+                reason=spec.reason.strip(),
+            ),
             "warnings": warnings,
         }
     )

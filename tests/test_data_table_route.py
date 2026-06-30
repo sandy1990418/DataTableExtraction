@@ -8,6 +8,7 @@ from pptx import Presentation
 from app.main import create_app
 from app.models.data_table import (
     DataTableColumn,
+    DataTablePlan,
     DataTableSchema,
     GroundedCell,
     GroundedDataTable,
@@ -66,6 +67,13 @@ def _make_table() -> GroundedDataTable:
     )
 
 
+def test_data_table_request_schema_does_not_add_context_fields() -> None:
+    properties = data_table_route.DataTableRequest.model_json_schema()["properties"]
+
+    assert "audience" not in properties
+    assert "decision_context" not in properties
+
+
 def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -> None:
     async def fake_generate_data_table(**kwargs):
         return _make_table()
@@ -99,6 +107,46 @@ def test_data_table_response_includes_downloadable_pptx(monkeypatch, tmp_path) -
     )
     assert table_shape.table.cell(1, 0).text == "Model A"
     assert table_shape.table.cell(1, 1).text == "92.5"
+
+
+def test_data_table_response_includes_agent_summary_and_plan(monkeypatch, tmp_path) -> None:
+    async def fake_generate_data_table(**kwargs):
+        table_payload = _make_table().model_dump(by_alias=True)
+        table_payload["summary"] = "The generated table compares one model result."
+        table_payload["plan"] = DataTablePlan(
+            source_summary="The source contains one model result.",
+            key_findings=["Model A scored 92.5."],
+            row_strategy="Use one row per model.",
+            column_strategy="Use model and score columns.",
+            source_gaps=[],
+            reason="The source is compact and directly supports the requested table.",
+        )
+        return GroundedDataTable(**table_payload)
+
+    monkeypatch.setattr(
+        data_table_route,
+        "generate_data_table_from_documents",
+        fake_generate_data_table,
+    )
+    monkeypatch.setattr(file_store, "STORE_DIR", tmp_path)
+
+    client = TestClient(create_app())
+    response = client.post(
+        "/data-table",
+        json={"documents": [{"content": "# Results"}], "hint": "Summarize results"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["summary"] == "The generated table compares one model result."
+    assert payload["plan"] == {
+        "source_summary": "The source contains one model result.",
+        "key_findings": ["Model A scored 92.5."],
+        "row_strategy": "Use one row per model.",
+        "column_strategy": "Use model and score columns.",
+        "source_gaps": [],
+        "reason": "The source is compact and directly supports the requested table.",
+    }
 
 
 def test_data_table_response_can_export_csv_only(monkeypatch, tmp_path) -> None:

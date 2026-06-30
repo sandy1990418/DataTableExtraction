@@ -35,6 +35,30 @@ class DataTableRequest(BaseModel):
     )
 
 
+def _serialize_response_field(value: object | None) -> object | None:
+    if value is None:
+        return None
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return model_dump()
+    return value
+
+
+def _optional_response_field(data_table: object, field_name: str) -> object | None:
+    if hasattr(data_table, field_name):
+        return _serialize_response_field(getattr(data_table, field_name))
+
+    model_dump = getattr(data_table, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump()
+        if isinstance(dumped, dict):
+            return _serialize_response_field(dumped.get(field_name))
+
+    if isinstance(data_table, dict):
+        return _serialize_response_field(data_table.get(field_name))
+    return None
+
+
 @router.post("/data-table", summary="Documents + hint → NotebookLM-style grounded data table")
 async def data_table_endpoint(body: DataTableRequest, settings: Settings = Depends(get_settings)):
     try:
@@ -61,6 +85,8 @@ async def data_table_endpoint(body: DataTableRequest, settings: Settings = Depen
 
     payload = {
         "type": "data_table",
+        "summary": _optional_response_field(data_table, "summary"),
+        "plan": _optional_response_field(data_table, "plan"),
         "table": simple,
         "citations": citations,
         "grounded_table": debug,

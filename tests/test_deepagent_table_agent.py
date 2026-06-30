@@ -132,6 +132,11 @@ def test_deepagent_spec_converts_to_grounded_table_without_legacy_verifier(monke
     spec = DeepAgentTableSpec(
         table_title="Method Accuracy",
         table_purpose="Compare methods by benchmark accuracy.",
+        source_summary="The benchmark source reports A-MEM accuracy.",
+        key_findings=["A-MEM reports accuracy 91.2."],
+        row_strategy="Use one row per method.",
+        column_strategy="Compare method, accuracy, and takeaway.",
+        source_gaps=["Only one benchmark row is supplied."],
         table_purpose_type="result_summary",
         row_grain="method",
         table_format="wide",
@@ -174,6 +179,11 @@ def test_deepagent_spec_converts_to_grounded_table_without_legacy_verifier(monke
     assert _cell_value(row, "Method") == "A-MEM"
     assert _cell_value(row, "Accuracy") == "91.2"
     assert _cell_value(row, "Takeaway") == "best reported result"
+    assert table.summary == "The benchmark source reports A-MEM accuracy."
+    assert table.plan.key_findings == ["A-MEM reports accuracy 91.2."]
+    assert table.plan.row_strategy == "Use one row per method."
+    assert table.plan.column_strategy == "Compare method, accuracy, and takeaway."
+    assert table.plan.source_gaps == ["Only one benchmark row is supplied."]
 
     accuracy_citations = _cell_citations(row, "Accuracy")
     assert len(accuracy_citations) == 1

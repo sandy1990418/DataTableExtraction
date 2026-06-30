@@ -34,6 +34,15 @@ class DataTableSchema(BaseModel):
     columns: list[DataTableColumn]
 
 
+class DataTablePlan(BaseModel):
+    source_summary: str = ""
+    key_findings: list[str] = Field(default_factory=list)
+    row_strategy: str = ""
+    column_strategy: str = ""
+    source_gaps: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 class RowEntity(BaseModel):
     entity_id: str
     name: str
@@ -65,6 +74,8 @@ class GroundedRow(BaseModel):
 class GroundedDataTable(BaseModel):
     schema_: DataTableSchema = Field(alias="schema")
     rows: list[GroundedRow] = Field(default_factory=list)
+    summary: str = ""
+    plan: DataTablePlan = Field(default_factory=DataTablePlan)
     warnings: list[str] = Field(default_factory=list)
     debug_trace: list[dict[str, Any]] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)

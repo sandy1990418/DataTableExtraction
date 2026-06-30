@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from app.models.data_table import (
     DataTableColumn,
+    DataTablePlan,
     DataTableSchema,
     GroundedCell,
     GroundedDataTable,
@@ -79,6 +80,8 @@ def test_grounded_data_table_serializes():
     table = GroundedDataTable(**{"schema": schema, "rows": [row]})
     d = table.model_dump(by_alias=True)
     assert d["schema"]["title"] == "Test Table"
+    assert d["summary"] == ""
+    assert d["plan"] == DataTablePlan().model_dump()
     assert len(d["rows"]) == 1
     assert d["rows"][0]["entity"]["name"] == "ModelA"
 

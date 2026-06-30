@@ -103,6 +103,8 @@ def to_citation_table(data_table: GroundedDataTable) -> dict:
 def to_debug_json(data_table: GroundedDataTable) -> dict:
     return {
         "schema": data_table.schema_.model_dump(),
+        "summary": data_table.summary,
+        "plan": data_table.plan.model_dump(),
         "metrics": data_table.metrics,
         "warnings": data_table.warnings,
         "debug_trace": data_table.debug_trace,

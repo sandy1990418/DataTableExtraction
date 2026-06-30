@@ -7,7 +7,8 @@ Generate a grounded table from Markdown documents and export the result as a dow
 ```text
 Markdown documents
   -> compose source material, including optional image-analysis blocks
-  -> DeepAgent applies the data-table skill and calls create_data_table
+  -> DeepAgent applies the data-table skill: source summary, key findings, table plan, gaps
+  -> DeepAgent calls create_data_table
   -> render the table into PPTX
   -> download through /download/{token}
 ```
@@ -62,6 +63,15 @@ Response:
 ```json
 {
   "type": "data_table",
+  "summary": "The source reports a compact model result table.",
+  "plan": {
+    "source_summary": "The source reports one model and its score.",
+    "key_findings": ["Model A has a score of 92.5."],
+    "row_strategy": "Use one row per model.",
+    "column_strategy": "Use identifier and score columns.",
+    "source_gaps": [],
+    "reason": "The user asked for a concise results summary."
+  },
   "table": {
     "headers": ["Model", "Score"],
     "rows": [["A", "92.5"]]

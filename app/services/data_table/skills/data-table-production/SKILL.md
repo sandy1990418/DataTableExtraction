@@ -15,6 +15,10 @@ or citations.
 PPTX output is downstream and is not the focus of this skill. This skill produces
 the grounded data table that later presentation or export workflows may consume.
 
+Keep the caller request simple. Do not require the user or API caller to provide
+analysis scaffolding; derive the source summary, key findings, table plan, and
+gaps from the supplied material before the final tool call.
+
 ## Deliverable Selection
 
 - For a grounded data table, call `create_data_table`.
@@ -27,10 +31,23 @@ the grounded data table that later presentation or export workflows may consume.
 
 1. Read the supplied source material in the task.
 2. Use the `[source_id=...]` labels in the source material as citation anchors.
-3. Identify candidate row grains, useful columns, exact reported values, and
+3. Prepare a report-agent-style planning pass before calling any final tool:
+   source summary, key findings, table plan, and gaps.
+4. Identify candidate row grains, useful columns, exact reported values, and
    synthesized takeaways directly from the supplied material.
-4. Preserve caveats, disagreements, missing values, and source limitations.
-5. Call `create_data_table` as the final tool action.
+5. Preserve caveats, disagreements, missing values, and source limitations.
+6. Call `create_data_table` as the final tool action.
+
+The planning pass should stay concise and task-focused:
+
+- Source summary: what each supplied source contributes and which `source_id`
+  labels are usable for grounding.
+- Key findings: the most decision-relevant facts, values, comparisons, and
+  synthesized takeaways supported by the sources.
+- Table plan: the chosen table type, audience, purpose, row grain, columns, and
+  citation strategy.
+- Gaps: missing values, weak support, conflicts, source limitations, or warnings
+  that should shape null cells and table warnings.
 
 ## Table Type Selection
 
@@ -80,7 +97,9 @@ Treat those image-analysis blocks like any other source material and cite their
 
 ## Final Tool Action
 
-Call `create_data_table` only after inspection and table design are complete.
-The final call must include the table title, purpose, purpose type, row grain,
-format, headers, rows, candidate rows, warnings, and reason.
+Call `create_data_table` only after the source summary, key findings, table plan,
+gaps, and table design are complete. The final call must include the table title,
+purpose, source_summary, key_findings, row_strategy, column_strategy,
+source_gaps, purpose type, row grain, format, headers, rows, candidate rows,
+warnings, and reason.
 After the tool call, return only a short summary of the completed table.
